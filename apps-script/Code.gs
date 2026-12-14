@@ -9,18 +9,23 @@
  * full order JSON (last column), which is what the site reads back.
  * Deleting an order only marks the row as deleted, so nothing is lost by accident.
  */
+// Fill in the spreadsheet id when the script is NOT created from the sheet's Extensions menu
+// (the id is the part between /d/ and /edit in the sheet's address).
+const SPREADSHEET_ID = '';
 const SHEET_NAME = 'Pedidos';
 const HEADERS = ['Número', 'Criado em', 'Editado em', 'Cliente / loja', 'CNPJ', 'Telefone',
   'Pagamento', 'Prazo', 'Fardos', 'Frete (R$)', 'Total (R$)', 'Excluído em', 'JSON'];
 const COL = { number: 1, created: 2, updated: 3, deleted: 12, json: 13 };
 
 function sheet_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = SPREADSHEET_ID ? SpreadsheetApp.openById(SPREADSHEET_ID) : SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName(SHEET_NAME);
   if (!sh) {
     sh = ss.insertSheet(SHEET_NAME);
     sh.appendRow(HEADERS);
     sh.setFrozenRows(1);
+    // Keep ids, dates, CNPJ and phone as typed (no automatic date/number conversion).
+    ['A:H', 'L:M'].forEach((a) => sh.getRange(a).setNumberFormat('@'));
     sh.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
   }
   return sh;
@@ -29,6 +34,11 @@ function sheet_() {
 function rows_(sh) {
   const n = sh.getLastRow() - 1;
   return n > 0 ? sh.getRange(2, 1, n, HEADERS.length).getValues() : [];
+}
+
+// createdAt as the site sent it (read from the order JSON; the date column may be reformatted).
+function created_(r) {
+  try { return String(JSON.parse(r[COL.json - 1]).createdAt || ''); } catch (e) { return String(r[COL.created - 1]); }
 }
 
 function json_(obj) {
@@ -59,7 +69,7 @@ function doGet() {
   const orders = [];
   const deleted = [];
   rows.forEach((r) => {
-    if (r[COL.deleted - 1]) { deleted.push({ number: String(r[0]), createdAt: String(r[1]) }); return; }
+    if (r[COL.deleted - 1]) { deleted.push({ number: String(r[0]), createdAt: created_(r) }); return; }
     try { orders.push(JSON.parse(r[COL.json - 1])); } catch (e) { /* skip a broken row */ }
   });
   return json_({ ok: true, orders: orders, deleted: deleted });
@@ -79,7 +89,7 @@ function doPost(e) {
       if (!o || !o.number) return json_({ ok: false, error: 'pedido sem número' });
       let i = find(o.number);
       // Same number but a different order (made on another phone the same day): give it a new number.
-      if (i >= 0 && String(rows[i][COL.created - 1]) !== String(o.createdAt || '')) {
+      if (i >= 0 && created_(rows[i]) !== String(o.createdAt || '')) {
         o.number = nextNumber_(rows, o.number);
         i = -1;
       }
