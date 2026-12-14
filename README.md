@@ -24,11 +24,22 @@ Sistema simples para tirar **pedidos de atacado do Clube do Tempero Lojista**, c
 9. **📊 Análise:** pedidos, faturamento, ticket médio, frete cobrado, fardos, faturamento por mês, produtos/kits e clientes que mais compram, formas de pagamento, lista de todos os pedidos e exportação em CSV (abre no Excel).
 
 ### Onde os pedidos ficam salvos
-- O pedido em andamento é salvo automaticamente (não se perde ao fechar a página).
-- **Online (GitHub Pages):** em *Pedidos salvos → Salvar pedidos online (GitHub)*, conecte um repositório **privado** (ex.: `CDT-Atacado-Pedidos`) com um token *fine-grained* com permissão *Contents: Read and write* só nesse repositório. Cada pedido vira `pedidos/<número>.json` lá, e aparece em qualquer aparelho conectado.
+- **Planilha no Google Drive (toda a equipe):** cada pedido finalizado vira uma linha da aba *Pedidos* da planilha **CDT Atacado - Pedidos**, e todo mundo que abre o **link da equipe** vê os pedidos de todos os aparelhos (em *Pedidos salvos* e na *Análise*).
+  - O link da equipe é o endereço do site com `#planilha=<link do script>` no final. Ele não fica no código (o repositório é público): mande só para quem pode ver os pedidos. Em *Pedidos salvos → Planilha do Google Drive → Copiar link da equipe* dá para copiar de novo.
+  - Se dois celulares criarem o mesmo número no mesmo dia, a planilha dá o próximo número livre para o segundo.
+  - Excluir um pedido só marca a coluna *Excluído em* na planilha (dá para recuperar apagando essa célula).
+  - Sem internet, o pedido fica no celular e sobe para a planilha na próxima vez que o site abrir conectado.
 - **Online (página no claude.ai):** os pedidos ficam na sua conta automaticamente.
-- Pedidos finalizados vão para **Pedidos salvos**: reabrir PDF, compartilhar, editar, duplicar ou excluir.
-- Os dados ficam no navegador do aparelho (localStorage). Use **Exportar backup** para gerar um `.json` e **Importar backup** para restaurar em outro aparelho.
+- O pedido em andamento é salvo automaticamente no aparelho (não se perde ao fechar a página).
+- **Exportar backup** / **Importar backup** geram e restauram um `.json` com os pedidos do aparelho.
+
+### Configurar a planilha (uma vez)
+1. No Google Drive, crie uma planilha chamada **CDT Atacado - Pedidos**.
+2. *Extensões → Apps Script*, apague o conteúdo e cole o arquivo [`apps-script/Code.gs`](apps-script/Code.gs). Salve.
+3. *Implantar → Nova implantação → App da Web*: **Executar como: Eu** e **Quem pode acessar: Qualquer pessoa**. Autorize com a sua conta.
+4. Copie o link do app da Web (`https://script.google.com/macros/s/…/exec`) e monte o link da equipe:
+   `https://andremarrocos.github.io/CDT-Atacado-System/#planilha=<link do app da Web>`
+5. Se mudar o `Code.gs`, use *Implantar → Gerenciar implantações → Editar → Nova versão* para manter o mesmo link.
 
 ## Estrutura
 
@@ -39,7 +50,8 @@ js/catalog.js           Catálogo gerado a partir do PDF (não editar à mão)
 js/order-core.js        Regras do pedido: somas em centavos, +/−, remover, totais
 js/pdf.js               Geração do PDF (jsPDF + AutoTable)
 js/expositores.js       Tipos de expositor (sem preço)
-js/github-sync.js       Salvamento online opcional em repositório privado do GitHub
+js/sheets-sync.js       Salvamento na planilha do Google Drive (app da Web do Apps Script)
+apps-script/Code.gs     Script da planilha (lado do servidor)
 js/analise.js           Análise rápida dos pedidos (cálculos + tela)
 js/chas.js              Chás do site (gerado por tools/build_chas.py)
 data/chas-site.json     Chás e preços lidos do site

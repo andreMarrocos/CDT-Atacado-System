@@ -2,7 +2,7 @@
 
 Covers: +/- steppers (full size on mobile), typed quantities, search, kits, display stands,
 optional customer data + payment terms, PDF content, local persistence, editing, deleting,
-claude.ai cloud mode (mocked) and GitHub online storage (mocked API).
+claude.ai cloud mode (mocked) and shared Google Sheet storage (mocked Apps Script).
 
 Usage: python3 tests/e2e_test.py  (needs: pip install playwright; Chrome/Chromium; pdftotext)
 """
@@ -252,7 +252,7 @@ def claude_mode(browser, url, errors):
     assert page.evaluate('window.__saved')[0]['filename'].endswith('.pdf')
     page.wait_for_timeout(1500)
     mockdb = page.evaluate("localStorage.getItem('__mockdb')")
-    assert page.is_hidden('#gh-box')                           # GitHub option hidden inside claude.ai
+    assert page.is_hidden('#sheets-box')                       # sheet option hidden inside claude.ai
     ctx.close()
 
     ctx2 = browser.new_context(viewport={'width': 400, 'height': 860})
@@ -267,90 +267,122 @@ def claude_mode(browser, url, errors):
     print('Claude cloud mode OK')
 
 
-def github_mode(browser, url, errors):
-    """Mock api.github.com contents API to check the online storage on GitHub Pages."""
-    files = {}   # path -> (sha, text)
-    calls = []
+SHEET_URL = 'https://script.google.com/macros/s/TESTE123/exec'
 
-    def handle(route, request):
-        calls.append((request.method, request.url))
-        assert request.headers.get('authorization') == 'Bearer test-token'
-        path = request.url.split('api.github.com', 1)[1].split('?')[0]
-        m = re.match(r'^/repos/acme/pedidos(?:/contents/(.*))?$', path)
-        if not m:
-            return route.fulfill(status=404, body='{}')
-        fpath = m.group(1)
-        if fpath is None:
-            return route.fulfill(status=200, content_type='application/json', body=json.dumps({'full_name': 'acme/pedidos', 'private': True}))
-        if request.method == 'GET' and fpath == 'pedidos':
-            lst = [{'type': 'file', 'name': p.split('/')[-1], 'path': p, 'sha': s} for p, (s, _) in files.items()]
-            return route.fulfill(status=200 if lst else 404, content_type='application/json', body=json.dumps(lst))
+
+class FakeSheet:
+    """Python copy of apps-script/Code.gs behaviour (rows keyed by number, soft delete, renumbering)."""
+    def __init__(self):
+        self.rows = []   # dicts: number, createdAt, deleted, order
+
+    def next_number(self, number):
+        prefix = re.match(r'^(CDT-\d{8}-)', number).group(1)
+        mx = max([int(r['number'][len(prefix):]) for r in self.rows if r['number'].startswith(prefix)] or [0])
+        return prefix + str(mx + 1).zfill(3)
+
+    def handle(self, route, request):
         if request.method == 'GET':
-            if fpath not in files:
-                return route.fulfill(status=404, body='{}')
-            sha, text = files[fpath]
-            if 'raw' in (request.headers.get('accept') or ''):
-                return route.fulfill(status=200, content_type='application/json', body=text)
-            return route.fulfill(status=200, content_type='application/json', body=json.dumps({'sha': sha}))
-        if request.method == 'PUT':
-            body = json.loads(request.post_data)
-            if fpath in files and body.get('sha') != files[fpath][0]:
-                return route.fulfill(status=409, body='{"message":"sha mismatch"}')
-            sha = 'sha%d' % len(calls)
-            files[fpath] = (sha, base64.b64decode(body['content']).decode('utf-8'))
-            return route.fulfill(status=200, content_type='application/json', body=json.dumps({'content': {'sha': sha}}))
-        if request.method == 'DELETE':
-            files.pop(fpath, None)
-            return route.fulfill(status=200, body='{}')
-        return route.fulfill(status=405, body='{}')
+            body = {'ok': True, 'orders': [r['order'] for r in self.rows if not r['deleted']],
+                    'deleted': [{'number': r['number'], 'createdAt': r['createdAt']} for r in self.rows if r['deleted']]}
+            return route.fulfill(status=200, content_type='application/json', body=json.dumps(body))
+        assert 'text/plain' in (request.headers.get('content-type') or '')   # no CORS preflight
+        req = json.loads(request.post_data)
+        if req['action'] == 'save':
+            o = req['order']
+            row = next((r for r in self.rows if r['number'] == o['number']), None)
+            if row and row['createdAt'] != o['createdAt']:
+                o['number'] = self.next_number(o['number']); row = None
+            if row and row['deleted']:
+                return route.fulfill(status=200, content_type='application/json', body=json.dumps({'ok': True, 'number': o['number'], 'deleted': True}))
+            if row:
+                row['order'] = o
+            else:
+                self.rows.append({'number': o['number'], 'createdAt': o['createdAt'], 'deleted': False, 'order': o})
+            return route.fulfill(status=200, content_type='application/json', body=json.dumps({'ok': True, 'number': o['number']}))
+        if req['action'] == 'delete':
+            for r in self.rows:
+                if r['number'] == req['number']:
+                    r['deleted'] = True
+            return route.fulfill(status=200, content_type='application/json', body='{"ok": true}')
+        return route.fulfill(status=200, content_type='application/json', body='{"ok": false, "error": "x"}')
 
+
+def sheets_mode(browser, url, errors):
+    """Shared Google Sheet (mocked Apps Script): team link, orders from several phones, renumbering, delete."""
+    sheet = FakeSheet()
+    team_link = url + '#planilha=' + SHEET_URL.replace(':', '%3A').replace('/', '%2F')
+
+    # Phone A opens the team link and makes an order.
     ctx = browser.new_context(viewport={'width': 400, 'height': 860})
-    ctx.route('https://api.github.com/**', handle)
+    ctx.route('https://script.google.com/**', sheet.handle)
     page = ctx.new_page()
     page.on('pageerror', lambda e: errors.append(str(e)))
-    page.goto(url)
-    page.click('#btn-history')
-    page.click('#gh-box summary')
-    page.fill('#gh-repo', 'acme/pedidos')
-    page.fill('#gh-token', 'test-token')
-    page.click('#gh-connect')
-    page.wait_for_function('window.CDTApp.Remote.kind === "github" && window.CDTApp.Remote.ready')
-    assert 'GitHub (acme/pedidos)' in page.inner_text('#storage-label')
-    page.keyboard.press('Escape')
+    page.goto(team_link)
+    page.wait_for_function('window.CDTApp.Remote.kind === "sheets" && window.CDTApp.Remote.ready')
+    assert '#planilha' not in page.url                          # link secret removed from the address bar
     plus(page, 'product:tomilho|30 g', 3)
     page.click('#btn-review')
-    page.fill('[name=store]', 'Loja Online')
+    page.fill('[name=store]', 'Loja A')
     page.click('#btn-finish')
     page.wait_for_function('() => true')
     page.wait_for_timeout(800)
-    assert len(files) == 1, files
-    saved = json.loads(list(files.values())[0][1])
-    assert saved['customer']['store'] == 'Loja Online' and saved['totalCents'] == 3 * 9225
-    # edit & save again -> same file updated (sha handled)
+    assert len(sheet.rows) == 1 and sheet.rows[0]['order']['totalCents'] == 3 * 9225
+    number_a = sheet.rows[0]['number']
+    # edit & save again -> same row updated
     page.keyboard.press('Escape')
     plus(page, 'product:tomilho|30 g')
     page.click('#btn-review'); page.click('#btn-finish'); page.wait_for_timeout(800)
-    assert len(files) == 1 and json.loads(list(files.values())[0][1])['totalCents'] == 4 * 9225
-    ctx.close()
+    assert len(sheet.rows) == 1 and sheet.rows[0]['order']['totalCents'] == 4 * 9225
 
-    # Another device: connects with the same repo and sees the order
+    # Phone B already had a local order with the SAME number (made offline the same day).
+    legacy = dict(sheet.rows[0]['order'])
+    legacy.update({'createdAt': '2000-01-01T00:00:00.000Z', 'customer': {'store': 'Loja B'}})
+    legacy.pop('updatedAt', None)
     ctx2 = browser.new_context(viewport={'width': 400, 'height': 860})
-    ctx2.route('https://api.github.com/**', handle)
-    page = ctx2.new_page()
-    page.on('pageerror', lambda e: errors.append(str(e)))
-    page.goto(url)
-    page.click('#btn-history'); page.click('#gh-box summary')
-    page.fill('#gh-repo', 'acme/pedidos'); page.fill('#gh-token', 'test-token'); page.click('#gh-connect')
-    page.wait_for_function("document.getElementById('history-count').textContent === '1'")
-    assert 'Loja Online' in page.inner_text('#history-list')
-    # token remembered after reload, no need to type again
-    page.reload()
-    page.wait_for_function('window.CDTApp.Remote.kind === "github" && window.CDTApp.Remote.ready')
+    ctx2.add_init_script("if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1'); localStorage.setItem('cdt-atacado.orders.v1', JSON.stringify([%s])); }" % json.dumps(legacy))
+    ctx2.route('https://script.google.com/**', sheet.handle)
+    page2 = ctx2.new_page()
+    page2.on('pageerror', lambda e: errors.append(str(e)))
+    page2.goto(team_link)
+    page2.wait_for_function('window.CDTApp.Remote.ready && window.CDTApp.state.orders.length === 2')
+    page2.wait_for_timeout(800)
+    nums = sorted(r['number'] for r in sheet.rows)
+    assert len(sheet.rows) == 2 and len(set(nums)) == 2, nums   # B's order got a new number
+    b_row = next(r for r in sheet.rows if r['order']['customer'].get('store') == 'Loja B')
+    assert b_row['number'] != number_a
+    local_nums = sorted(page2.evaluate('window.CDTApp.state.orders.map(o => o.number)'))
+    assert local_nums == nums, (local_nums, nums)
+
+    # Phone A sees B's order when opening the list.
+    page.keyboard.press('Escape')
     page.click('#btn-history')
-    page.locator('.hline [data-h=del]').click(); page.click('#confirm-ok'); page.wait_for_timeout(500)
-    assert len(files) == 0
-    ctx2.close()
-    print('GitHub online storage OK')
+    page.wait_for_function('document.querySelectorAll("#history .hline").length === 2')
+    assert 'Loja B' in page.inner_text('#history-list')
+    assert 'planilha do Google Drive' in page.inner_text('#storage-label')
+    # A deletes B's order: B must not bring it back.
+    page.locator('.hline[data-number="%s"] [data-h=del]' % b_row['number']).click()
+    page.click('#confirm-ok'); page.wait_for_timeout(800)
+    assert b_row['deleted']
+    page2.click('#btn-history')
+    page2.wait_for_function('window.CDTApp.state.orders.length === 1')
+    page2.wait_for_timeout(500)
+    assert not b_row['order'].get('_resurrected') and sum(1 for r in sheet.rows if not r['deleted']) == 1
+    ctx.close(); ctx2.close()
+
+    # Sheet offline: order stays on the phone, no crash.
+    ctx3 = browser.new_context(viewport={'width': 400, 'height': 860})
+    ctx3.route('https://script.google.com/**', lambda route, request: route.abort())
+    page3 = ctx3.new_page()
+    page3.on('pageerror', lambda e: errors.append(str(e)))
+    page3.goto(team_link)
+    page3.wait_for_timeout(800)
+    plus(page3, 'product:tomilho|30 g')
+    page3.click('#btn-review'); page3.click('#btn-finish'); page3.wait_for_timeout(500)
+    assert page3.evaluate('window.CDTApp.state.orders.length') == 1
+    page3.keyboard.press('Escape'); page3.click('#btn-history')
+    assert 'Sem conexão com a planilha' in page3.inner_text('#storage-label')
+    ctx3.close()
+    print('Google Sheet mode OK')
 
 
 def fitinha_mode(browser, url, errors):
@@ -466,7 +498,7 @@ def main():
         browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox'])
         local_mode(browser, url, errors)
         claude_mode(browser, url, errors)
-        github_mode(browser, url, errors)
+        sheets_mode(browser, url, errors)
         fitinha_mode(browser, url, errors)
         freight_mode(browser, url, errors)
         browser.close()

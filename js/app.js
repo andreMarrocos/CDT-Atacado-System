@@ -1,7 +1,7 @@
 /*
  * CDT Atacado System - UI controller.
  * State lives in memory and is mirrored to localStorage (draft + saved orders).
- * Optional online storage: claude.ai artifact database, or a private GitHub repository.
+ * Online storage: claude.ai artifact database, or a shared Google Sheet (Apps Script web app).
  */
 (function () {
   'use strict';
@@ -26,7 +26,7 @@
   const INDEX = C.buildIndex(CATALOG);
   const DRAFT_KEY = 'cdt-atacado.draft.v1';
   const ORDERS_KEY = 'cdt-atacado.orders.v1';
-  const GH_KEY = 'cdt-atacado.github.v1';
+  const SHEETS_KEY = 'cdt-atacado.sheets.v1';
 
   const prodById = {};
   CATALOG.products.forEach((p) => { prodById[p.id] = p; });
@@ -77,8 +77,8 @@
   const grandCents = (s) => s.totalCents + (state.freight || 0);
 
   // ---------- Online storage ----------
-  // Remote.kind: 'claude' (artifact database), 'github' (private repo) or null (this device only).
-  const Remote = { kind: null, ready: false, db: null, uid: null, gh: null, downloads: null, writing: {}, lastError: '' };
+  // Remote.kind: 'claude' (artifact database), 'sheets' (shared Google Sheet) or null (this device only).
+  const Remote = { kind: null, ready: false, db: null, uid: null, sheets: null, downloads: null, writing: {}, lastError: '' };
 
   function orderDocId(number) { return 'order_' + String(number).replace(/[^A-Za-z0-9_\-]/g, '_'); }
   function userCol() { return Remote.db.collection('data/users/' + Remote.uid); }
@@ -99,12 +99,17 @@
   function remoteSaveOrder(o) {
     const copy = JSON.parse(JSON.stringify(o));
     if (Remote.kind === 'claude') return remoteWrite(o.number, () => userCol().doc(orderDocId(o.number)).set(copy));
-    if (Remote.kind === 'github') return remoteWrite(o.number, () => Remote.gh.saveOrder(copy));
+    if (Remote.kind === 'sheets') {
+      return remoteWrite(o.number, () => Remote.sheets.saveOrder(copy).then((r) => {
+        if (r.deleted) dropLocalOrder(o);
+        else if (r.number !== o.number) renumberOrder(o, r.number);
+      }));
+    }
     return Promise.resolve();
   }
   function remoteDeleteOrder(number) {
     if (Remote.kind === 'claude') return remoteWrite(number, () => userCol().doc(orderDocId(number)).delete());
-    if (Remote.kind === 'github') return remoteWrite(number, () => Remote.gh.deleteOrder(number));
+    if (Remote.kind === 'sheets') return remoteWrite(number, () => Remote.sheets.deleteOrder(number));
     return Promise.resolve();
   }
   let draftTimer;
@@ -117,18 +122,47 @@
     }, 1200);
   }
 
+  // The shared sheet gave this order another number (another phone used it first the same day).
+  function renumberOrder(o, newNumber) {
+    const oldNumber = o.number;
+    o.number = newNumber;
+    if (state.orders.indexOf(o) === -1) return;
+    if (state.editingNumber === oldNumber) { state.editingNumber = newNumber; persistDraft(); }
+    save(ORDERS_KEY, state.orders);
+    const strong = $('#done-body strong');
+    if (strong && strong.textContent === oldNumber) strong.textContent = newNumber;
+    if (!$('#history').hidden) renderHistory();
+    toast('Número do pedido ajustado para ' + newNumber);
+  }
+  // The order was deleted on another phone.
+  function dropLocalOrder(o) {
+    state.orders = state.orders.filter((x) => x !== o);
+    if (state.editingNumber === o.number) { state.editingNumber = null; persistDraft(); }
+    save(ORDERS_KEY, state.orders);
+    updateTotals();
+    if (!$('#history').hidden) renderHistory();
+  }
+
   // Union of local and remote orders by number; the most recent edit wins; local-only ones are uploaded.
-  function mergeRemoteOrders(remoteList) {
+  // `deleted` lists orders removed on another device ({ number, createdAt }): local copies are dropped.
+  function mergeRemoteOrders(remoteList, deleted) {
     const stamp = (o) => String(o.updatedAt || o.createdAt || '');
+    const gone = new Set((deleted || []).map((d) => d.number + '|' + d.createdAt));
+    state.orders = state.orders.filter((o) => !gone.has(o.number + '|' + o.createdAt));
     const merged = {};
     remoteList.forEach((o) => { if (o && o.number) merged[o.number] = o; });
+    const upload = [];
     state.orders.forEach((o) => {
       const r = merged[o.number];
-      if (!r || stamp(o) > stamp(r)) { merged[o.number] = o; remoteSaveOrder(o); }
+      if (!r) { merged[o.number] = o; upload.push(o); }
+      else if (String(r.createdAt) !== String(o.createdAt)) upload.push(o); // same number, different order: the sheet renumbers it
+      else if (stamp(o) > stamp(r)) { merged[o.number] = o; upload.push(o); }
     });
-    state.orders = Object.values(merged).map((o) => JSON.parse(JSON.stringify(o)))
+    const clashes = upload.filter((o) => merged[o.number] !== o);
+    state.orders = Object.values(merged).concat(clashes)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     save(ORDERS_KEY, state.orders);
+    upload.forEach((o) => remoteSaveOrder(o));
     updateTotals();
     if (!$('#history').hidden) renderHistory();
     if (!$('#analysis').hidden) renderAnalysis();
@@ -174,21 +208,18 @@
     }
   }
 
-  async function connectGitHub(cfg, quiet) {
+  async function connectSheets(url, quiet) {
     try {
-      const gh = window.GitHubSync.create(cfg);
-      const info = await withTimeout(gh.test(), 15000);
-      Remote.kind = 'github'; Remote.gh = gh; Remote.ready = true; Remote.lastError = '';
-      Remote.ghPrivate = info.private;
+      const sheets = window.SheetsSync.create(url);
+      const list = await withTimeout(sheets.listOrders(), 30000);
+      Remote.kind = 'sheets'; Remote.sheets = sheets; Remote.ready = true; Remote.lastError = '';
+      mergeRemoteOrders(list.orders, list.deleted);
       setStorageLabel();
-      const list = await withTimeout(gh.listOrders(), 60000);
-      mergeRemoteOrders(list);
-      setStorageLabel();
-      if (!quiet) toast('Conectado ao GitHub: ' + info.fullName + (info.private ? '' : ' (atenção: repositório público!)'));
+      if (!quiet) toast('Conectado à planilha: ' + list.orders.length + ' pedido(s).');
       return true;
     } catch (e) {
-      console.warn('github connect failed', e);
-      if (Remote.kind === 'github') { Remote.kind = null; Remote.ready = false; Remote.gh = null; }
+      console.warn('sheets connect failed', e);
+      if (Remote.kind === 'sheets') { Remote.kind = null; Remote.ready = false; Remote.sheets = null; }
       Remote.lastError = e.message;
       setStorageLabel();
       if (!quiet) toast('Falha ao conectar: ' + e.message);
@@ -196,31 +227,59 @@
     }
   }
 
+  // Pull orders made on other phones (when opening the list or the analysis).
+  let refreshing = null;
+  function refreshRemote() {
+    if (Remote.kind !== 'sheets' || !Remote.ready || refreshing) return refreshing || Promise.resolve();
+    refreshing = withTimeout(Remote.sheets.listOrders(), 30000)
+      .then((list) => { Remote.lastError = ''; mergeRemoteOrders(list.orders, list.deleted); })
+      .catch((e) => { Remote.lastError = e.message; })
+      .then(() => { refreshing = null; setStorageLabel(); });
+    return refreshing;
+  }
+
+  // The team link carries the sheet URL: https://.../#planilha=<url>
+  function sheetsUrlFromLink() {
+    const m = String(location.hash || '').match(/[#&]planilha=([^&]+)/);
+    if (!m) return null;
+    let url = m[1];
+    try { url = decodeURIComponent(url); } catch (e) { /* keep raw */ }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+    return window.SheetsSync.isValidUrl(url) ? url : null;
+  }
+  function teamLink(url) {
+    return location.origin + location.pathname + '#planilha=' + encodeURIComponent(url);
+  }
+
   async function initRemote() {
+    const fromLink = sheetsUrlFromLink();
+    if (fromLink) save(SHEETS_KEY, { url: fromLink });
     const inClaude = await initClaudeRuntime();
     if (!inClaude && Remote.kind !== 'claude') {
-      const cfg = load(GH_KEY, null);
-      if (cfg && cfg.repo && cfg.token) await connectGitHub(cfg, true);
+      const cfg = load(SHEETS_KEY, null);
+      if (cfg && cfg.url) await connectSheets(cfg.url, !fromLink);
     }
     setStorageLabel();
   }
 
   function setStorageLabel() {
     const el = $('#storage-label');
-    const gh = $('#gh-box');
+    const box = $('#sheets-box');
     const inClaude = Remote.kind === 'claude' || !!Remote.downloads;
-    if (gh) gh.hidden = inClaude;
-    const cfg = load(GH_KEY, {}) || {};
-    if ($('#gh-repo') && !$('#gh-repo').value) $('#gh-repo').value = cfg.repo || '';
+    if (box) box.hidden = inClaude;
+    const cfg = load(SHEETS_KEY, {}) || {};
+    if ($('#sheets-url') && !$('#sheets-url').value) $('#sheets-url').value = cfg.url || '';
     let text;
     if (Remote.kind === 'claude' && Remote.ready) text = '☁️ Pedidos salvos na sua conta Claude: aparecem em qualquer aparelho em que você abrir esta página.';
-    else if (Remote.kind === 'github' && Remote.ready) text = '☁️ Pedidos salvos online no GitHub (' + Remote.gh.repo + ') e neste aparelho.' + (Remote.ghPrivate === false ? ' ⚠️ O repositório é público: deixe-o privado.' : '');
-    else text = '💾 Pedidos salvos só neste aparelho. Para salvar online, conecte o GitHub abaixo, ou use “Exportar backup”.';
+    else if (Remote.kind === 'sheets' && Remote.ready) text = '☁️ Pedidos salvos na planilha do Google Drive: todos os pedidos de todos os aparelhos aparecem aqui.';
+    else if (cfg.url) text = '⚠️ Sem conexão com a planilha agora. Os pedidos ficam neste aparelho e sobem quando a conexão voltar.';
+    else text = '💾 Pedidos salvos só neste aparelho. Abra o link da equipe (com a planilha) ou cole o link da planilha abaixo.';
     if (Remote.lastError) text += ' ⚠️ Último erro: ' + Remote.lastError;
     if (el) el.textContent = text;
     const badge = $('#cloud-badge');
     if (badge) { badge.textContent = Remote.ready ? '☁️' : '💾'; badge.title = text; }
-    if ($('#gh-disconnect')) $('#gh-disconnect').hidden = !(cfg && cfg.token);
+    if ($('#sheets-disconnect')) $('#sheets-disconnect').hidden = !(cfg && cfg.url);
+    if ($('#sheets-copy')) $('#sheets-copy').hidden = !(cfg && cfg.url);
   }
 
   // Offer a generated file: platform download (claude.ai) or a regular <a download>.
@@ -747,7 +806,7 @@
     $('#btn-done-download').addEventListener('click', () => state.lastOrder && downloadPdf(state.lastOrder));
     $('#btn-done-share').addEventListener('click', () => state.lastOrder && sharePdf(state.lastOrder));
     $('#btn-done-factory').addEventListener('click', () => state.lastOrder && downloadFactoryPdf(state.lastOrder));
-    $('#btn-analysis').addEventListener('click', () => { open('analysis'); renderAnalysis(); });
+    $('#btn-analysis').addEventListener('click', () => { open('analysis'); renderAnalysis(); refreshRemote(); });
     $('#an-period').addEventListener('change', renderAnalysis);
     let anTimer;
     $('#an-query').addEventListener('input', () => { clearTimeout(anTimer); anTimer = setTimeout(renderAnalysis, 150); });
@@ -761,25 +820,32 @@
       if (o) downloadPdf(o);
     });
     $('#btn-new-order').addEventListener('click', () => { newOrder(); close('done'); toast('Novo pedido iniciado.'); });
-    $('#btn-history').addEventListener('click', () => { renderHistory(); setStorageLabel(); open('history'); });
+    $('#btn-history').addEventListener('click', () => { renderHistory(); setStorageLabel(); open('history'); refreshRemote(); });
     $('#btn-export').addEventListener('click', exportBackup);
     $('#import-file').addEventListener('change', (e) => { if (e.target.files[0]) importBackup(e.target.files[0]); e.target.value = ''; });
 
-    // GitHub online storage settings
-    $('#gh-form').addEventListener('submit', async (e) => {
+    // Shared Google Sheet settings
+    $('#sheets-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const cfg = { repo: $('#gh-repo').value.trim(), token: $('#gh-token').value.trim() };
-      if (!cfg.token) { const old = load(GH_KEY, {}) || {}; cfg.token = old.token; }
-      const btn = $('#gh-connect'); btn.disabled = true; btn.textContent = 'Conectando…';
-      const ok = await connectGitHub(cfg, false);
+      const url = $('#sheets-url').value.trim();
+      const btn = $('#sheets-connect'); btn.disabled = true; btn.textContent = 'Conectando…';
+      const ok = await connectSheets(url, false);
       btn.disabled = false; btn.textContent = 'Conectar e sincronizar';
-      if (ok) { save(GH_KEY, cfg); $('#gh-token').value = ''; renderHistory(); setStorageLabel(); }
+      if (ok) { save(SHEETS_KEY, { url: url }); renderHistory(); setStorageLabel(); }
     });
-    $('#gh-disconnect').addEventListener('click', async () => {
-      if (!(await confirmSafe('Desconectar o GitHub deste aparelho? Os pedidos continuam salvos no GitHub e aqui.', 'Desconectar'))) return;
-      drop(GH_KEY);
-      if (Remote.kind === 'github') { Remote.kind = null; Remote.ready = false; Remote.gh = null; }
+    $('#sheets-copy').addEventListener('click', async () => {
+      const cfg = load(SHEETS_KEY, {}) || {};
+      if (!cfg.url) return;
+      const link = teamLink(cfg.url);
+      try { await navigator.clipboard.writeText(link); toast('Link da equipe copiado. Mande só para quem pode ver os pedidos.'); }
+      catch (err) { $('#sheets-url').value = link; toast('Copie o link do campo acima.'); }
+    });
+    $('#sheets-disconnect').addEventListener('click', async () => {
+      if (!(await confirmSafe('Desconectar a planilha deste aparelho? Os pedidos continuam salvos na planilha e aqui.', 'Desconectar'))) return;
+      drop(SHEETS_KEY);
+      if (Remote.kind === 'sheets') { Remote.kind = null; Remote.ready = false; Remote.sheets = null; }
       Remote.lastError = '';
+      $('#sheets-url').value = '';
       setStorageLabel();
     });
   }

@@ -6,7 +6,7 @@
   <title>CDT Atacado System · Pedido de Atacado</title>
   <meta name="theme-color" content="#a64e34">
   <link rel="icon" href="img/logo.png">
-  <link rel="stylesheet" href="css/style.css?v=202611191107">
+  <link rel="stylesheet" href="css/style.css?v=202612141220">
 </head>
 <body>
   <header class="topbar">
@@ -147,20 +147,15 @@
       <div class="drawer-body">
         <p class="hint storage" id="storage-label"></p>
         <div id="history-list"></div>
-        <details class="gh-box" id="gh-box">
-          <summary>☁️ Salvar pedidos online (GitHub)</summary>
-          <p class="hint">Guarda cada pedido finalizado num repositório <strong>privado</strong> do GitHub, para ver em qualquer aparelho. Faça isso uma vez em cada aparelho.</p>
-          <ol class="hint">
-            <li>No GitHub, crie um repositório <strong>privado</strong> (ex.: <code>CDT-Atacado-Pedidos</code>) com um README.</li>
-            <li>Crie um token em <em>Settings → Developer settings → Fine-grained tokens</em>, só para esse repositório, com permissão <em>Contents: Read and write</em>.</li>
-            <li>Cole abaixo o repositório e o token.</li>
-          </ol>
-          <form id="gh-form" autocomplete="off">
-            <label>Repositório <input id="gh-repo" placeholder="andreMarrocos/CDT-Atacado-Pedidos" autocapitalize="off" spellcheck="false"></label>
-            <label>Token <input id="gh-token" type="password" placeholder="github_pat_… (deixe vazio para manter o atual)" autocapitalize="off" spellcheck="false"></label>
+        <details class="gh-box" id="sheets-box">
+          <summary>☁️ Planilha do Google Drive (pedidos de toda a equipe)</summary>
+          <p class="hint">Todo pedido finalizado vai para a planilha, e aqui aparecem os pedidos de todos os aparelhos. Quem abre o <strong>link da equipe</strong> já entra conectado.</p>
+          <form id="sheets-form" autocomplete="off">
+            <label>Link da planilha <input id="sheets-url" placeholder="https://script.google.com/macros/s/…/exec" autocapitalize="off" spellcheck="false"></label>
             <div class="gh-actions">
-              <button class="btn primary" id="gh-connect" type="submit">Conectar e sincronizar</button>
-              <button class="btn ghost danger" id="gh-disconnect" type="button" hidden>Desconectar</button>
+              <button class="btn primary" id="sheets-connect" type="submit">Conectar e sincronizar</button>
+              <button class="btn ghost" id="sheets-copy" type="button" hidden>Copiar link da equipe</button>
+              <button class="btn ghost danger" id="sheets-disconnect" type="button" hidden>Desconectar</button>
             </div>
           </form>
         </details>
@@ -186,18 +181,18 @@
   <div class="toast" id="toast" role="status" hidden></div>
 
   <!-- PDF libraries: local copy first, CDN fallback (same versions) -->
-  <script src="vendor/jspdf.umd.min.js?v=202611191107"></script>
+  <script src="vendor/jspdf.umd.min.js?v=202612141220"></script>
   <script>window.jspdf || document.write('<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"><\/script>');</script>
-  <script src="vendor/jspdf.plugin.autotable.min.js?v=202611191107"></script>
+  <script src="vendor/jspdf.plugin.autotable.min.js?v=202612141220"></script>
   <script>(window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API.autoTable) || document.write('<script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js"><\/script>');</script>
-  <script src="js/catalog.js?v=202611191107"></script>
-  <script src="js/chas.js?v=202611191107"></script>
-  <script src="js/expositores.js?v=202611191107"></script>
-  <script src="js/github-sync.js?v=202611191107"></script>
-  <script src="js/logo-data.js?v=202611191107"></script>
-  <script src="js/order-core.js?v=202611191107"></script>
-  <script src="js/pdf.js?v=202611191107"></script>
-  <script src="js/analise.js?v=202611191107"></script>
-  <script src="js/app.js?v=202611191107"></script>
+  <script src="js/catalog.js?v=202612141220"></script>
+  <script src="js/chas.js?v=202612141220"></script>
+  <script src="js/expositores.js?v=202612141220"></script>
+  <script src="js/sheets-sync.js?v=202612141220"></script>
+  <script src="js/logo-data.js?v=202612141220"></script>
+  <script src="js/order-core.js?v=202612141220"></script>
+  <script src="js/pdf.js?v=202612141220"></script>
+  <script src="js/analise.js?v=202612141220"></script>
+  <script src="js/app.js?v=202612141220"></script>
 </body>
 </html>
